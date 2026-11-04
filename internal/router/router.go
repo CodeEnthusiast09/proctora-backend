@@ -1,7 +1,9 @@
 package router
 
 import (
+	"net/url"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/CodeEnthusiast09/proctura-backend/internal/auth"
@@ -31,13 +33,28 @@ type Handlers struct {
 func Setup(r *gin.Engine, h Handlers, db *gorm.DB, jwtSecret string) {
 	r.Use(gin.Recovery())
 
-	allowedOrigins := []string{os.Getenv("APP_BASE_URL"), os.Getenv("FRONTEND_URL")}
+	allowedOrigins := []string{os.Getenv("APP_BASE_URL")}
 	if gin.Mode() != gin.ReleaseMode {
 		allowedOrigins = append(allowedOrigins, "http://localhost:3000", "http://127.0.0.1:3000")
 	}
 
+	// Tenants each get their own subdomain of the frontend (unilag.app.example.com),
+	// so CORS can't rely on a static origin list, it needs to match any origin
+	// under the frontend's own host, not just one exact URL.
+	frontendHost := ""
+	if u, err := url.Parse(os.Getenv("FRONTEND_URL")); err == nil {
+		frontendHost = u.Host
+	}
+
 	r.Use(cors.New(cors.Config{
-		AllowOrigins:     allowedOrigins,
+		AllowOrigins: allowedOrigins,
+		AllowOriginFunc: func(origin string) bool {
+			u, err := url.Parse(origin)
+			if err != nil || frontendHost == "" {
+				return false
+			}
+			return u.Host == frontendHost || strings.HasSuffix(u.Host, "."+frontendHost)
+		},
 		AllowMethods:     []string{"GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"},
 		AllowHeaders:     []string{"Origin", "Content-Type", "Authorization", "X-Tenant-Subdomain"},
 		ExposeHeaders:    []string{"Content-Length"},

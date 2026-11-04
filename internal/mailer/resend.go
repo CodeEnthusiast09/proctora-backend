@@ -3,8 +3,8 @@ package mailer
 import (
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
-	"strings"
 	"time"
 
 	resend "github.com/resend/resend-go/v2"
@@ -23,75 +23,59 @@ func NewResendMailer(apiKey, from string) *ResendMailer {
 	}
 }
 
-func (m *ResendMailer) SendInvite(to, firstName, inviteLink string) error {
-	html, err := renderTemplate("invite.html", inviteData{FirstName: firstName, InviteLink: inviteLink})
+func (m *ResendMailer) send(to, subject, templateName string, data any) error {
+	html, err := renderTemplate(templateName, data)
 	if err != nil {
-		return fmt.Errorf("render invite template: %w", err)
+		return fmt.Errorf("render %s: %w", templateName, err)
 	}
 	_, err = m.client.Emails.Send(&resend.SendEmailRequest{
 		From:    m.from,
 		To:      []string{to},
-		Subject: "You've been invited to Proctura",
+		Subject: subject,
 		Html:    html,
 	})
 	if err != nil {
-		return fmt.Errorf("resend send invite: %w", err)
+		return fmt.Errorf("resend send %s: %w", templateName, err)
 	}
 	return nil
+}
+
+func (m *ResendMailer) SendInvite(to, firstName, inviteLink string) error {
+	return m.send(to, "You've been invited to Proctura", "invite.html",
+		inviteData{FirstName: firstName, InviteLink: inviteLink})
 }
 
 func (m *ResendMailer) SendPasswordReset(to, firstName, resetLink string) error {
-	html, err := renderTemplate("reset_password.html", resetData{FirstName: firstName, ResetLink: resetLink})
-	if err != nil {
-		return fmt.Errorf("render reset template: %w", err)
-	}
-	_, err = m.client.Emails.Send(&resend.SendEmailRequest{
-		From:    m.from,
-		To:      []string{to},
-		Subject: "Reset your Proctura password",
-		Html:    html,
-	})
-	if err != nil {
-		return fmt.Errorf("resend send password reset: %w", err)
-	}
-	return nil
+	return m.send(to, "Reset your Proctura password", "reset_password.html",
+		resetData{FirstName: firstName, ResetLink: resetLink})
 }
 
 func (m *ResendMailer) SendLoginNotification(to, firstName, loginTime, ip, location string) error {
-	html, err := renderTemplate("login_notification.html", loginNotificationData{
-		FirstName: firstName,
-		LoginTime: loginTime,
-		IP:        ip,
-		Location:  location,
-	})
-	if err != nil {
-		return fmt.Errorf("render login notification template: %w", err)
-	}
-	_, err = m.client.Emails.Send(&resend.SendEmailRequest{
-		From:    m.from,
-		To:      []string{to},
-		Subject: "New sign-in to your Proctura account",
-		Html:    html,
-	})
-	if err != nil {
-		return fmt.Errorf("resend send login notification: %w", err)
-	}
-	return nil
+	return m.send(to, "New login to your Proctura account", "login_notification.html",
+		loginNotificationData{FirstName: firstName, LoginTime: loginTime, IP: ip, Location: location})
 }
 
 // LookupLocation attempts to resolve an IP address to "City, Country".
 // Falls back to "Unknown location" on any error.
 func LookupLocation(ip string) string {
-	if ip == "" || strings.HasPrefix(ip, "127.") || strings.HasPrefix(ip, "::1") || strings.HasPrefix(ip, "192.168.") {
+	parsed := net.ParseIP(ip)
+	if parsed == nil {
+		return "Unknown location"
+	}
+	if parsed.IsLoopback() || parsed.IsPrivate() {
 		return "Local network"
 	}
 
 	client := http.Client{Timeout: 3 * time.Second}
-	resp, err := client.Get("http://ip-api.com/json/" + ip + "?fields=city,country,status")
+	resp, err := client.Get("http://ip-api.com/json/" + parsed.String() + "?fields=city,country,status")
 	if err != nil {
 		return "Unknown location"
 	}
 	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return "Unknown location"
+	}
 
 	var result struct {
 		Status  string `json:"status"`
@@ -101,5 +85,13 @@ func LookupLocation(ip string) string {
 	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil || result.Status != "success" {
 		return "Unknown location"
 	}
-	return result.City + ", " + result.Country
+
+	switch {
+	case result.City != "" && result.Country != "":
+		return result.City + ", " + result.Country
+	case result.City != "":
+		return result.City
+	default:
+		return "Unknown location"
+	}
 }
